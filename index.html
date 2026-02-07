@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Guitar Hero Style Browser Game - Mobile Compatible</title>
+  <style>
+    * { touch-action: none; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    canvas {
+      border: 2px solid #333;
+      background: #111;
+      display: block;
+      max-width: 100vw;
+      max-height: 100vh;
+      cursor: default;
+    }
+    #instructions {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      color: #fff;
+      font-size: 14px;
+      text-align: center;
+      z-index: 10;
+      pointer-events: none;
+    }
+    #landscape-hint {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      right: 10px;
+      color: #ffaa00;
+      font-size: 16px;
+      text-align: center;
+      z-index: 10;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas" width="800" height="600"></canvas>
+  <div id="instructions">
+    <div><strong>Desktop:</strong> A S D F G</div>
+    <div><strong>Mobile:</strong> Tap lanes (Red → Orange → Green → Blue → Purple)</div>
+    <div><strong>Select Song:</strong> Tap LEFT (Easy) / CENTER (Medium) / RIGHT (Hard)</div>
+  </div>
+  <div id="landscape-hint">🔄 Best played in Landscape mode!</div>
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const instructions = document.getElementById('instructions');
+
+    // Game constants
+    const CANVAS_WIDTH = 800;
+    const CANVAS_HEIGHT = 600;
+    const LANE_WIDTH = CANVAS_WIDTH / 5;
+    const TARGET_Y = 520;
+    const NOTE_HEIGHT = 40;
+    const NOTE_WIDTH = LANE_WIDTH - 20;
+
+    const COLORS = ['#ff4444', '#ffaa00', '#44ff44', '#4444ff', '#ff44ff'];
+    const KEY_MAP = { 'a': 0, 's': 1, 'd': 2, 'f': 3, 'g': 4 };
+    const MODE_MAP = { '1': 0, '2': 1, '3': 2 };
+
+    const NOTE_FREQS = [196, 233, 261, 294, 330];
+
+    const DIFFICULTIES = [
+      { name: 'Easy: Smoke on the Water', beat: 450, scrollSpeed: 0.12, hitWindow: 300, missWindow: 450 },
+      { name: 'Medium: Seven Nation Army', beat: 280, scrollSpeed: 0.22, hitWindow: 200, missWindow: 300 },
+      { name: 'Hard: Epic Shred', beat: 140, scrollSpeed: 0.45, hitWindow: 120, missWindow: 200 }
+    ];
+
+    // Game state
+    let gameState = 'menu';
+    let currentMode = 1;
+    let scrollSpeed = 0.25;
+    let hitWindowMs = 120;
+    let missWindowMs = 200;
+    let gameStartTime = 0;
+    let score = 0;
+    let combo = 0;
+    let notes = [];
+    let activeNotes = [];
+    let currentNoteIndex = 0;
+    let keyStates = [false, false, false, false, false];
+    let audioCtx = null;
+
+    // Resize canvas to fit screen maintaining aspect ratio
+    function resizeCanvas() {
+      const scale = Math.min(window.innerWidth / CANVAS_WIDTH, window.innerHeight / CANVAS_HEIGHT);
+      canvas.style.width = (CANVAS_WIDTH * scale) + 'px';
+      canvas.style.height = (CANVAS_HEIGHT * scale) + 'px';
+      canvas.style.margin = '0 auto';
+    }
+
+    // Generate song
+    function generateSong(mode) {
+      const song = [];
+      let time = 1500;
+
+      if (mode === 0) {
+        const riff = [0,1,2, 0,1,2, 2, 0,1,2,1,0];
+        const interval = DIFFICULTIES[mode].beat;
+        const numRiffs = 16;
+        for (let i = 0; i < numRiffs; i++) {
+          for (let lane of riff) {
+            song.push({ lane, time });
+            time += interval;
+          }
+          time += interval * 2;
+          if (i % 4 === 3) {
+            for (let l = 0; l < 5; l++) {
+              song.push({ lane: l, time });
+              time += 50;
+            }
+            time += interval * 3;
+          }
+        }
+      } else if (mode === 1) {
+        const riff = [3,3,4,3,2,1,0];
+        const interval = DIFFICULTIES[mode].beat * 1.1;
+        const numRiffs = 22;
+        for (let i = 0; i < numRiffs; i++) {
+          for (let lane of riff) {
+            song.push({ lane, time });
+            time += interval;
+          }
+          time += interval * 1.5;
+          if (i % 5 === 4) {
+            song.push({ lane: 3, time });
+            time += 300;
+            for (let l = 0; l < 5; l += 2) {
+              song.push({ lane: l, time });
+              time += 60;
+            }
+            time += interval * 2;
+          }
+        }
+      } else {
+        const beat = DIFFICULTIES[mode].beat;
+        const p1_loops = 8;
+        for (let i = 0; i < p1_loops; i++) {
+          song.push({ lane: 0, time });
+          song.push({ lane: 2, time: time + beat });
+          song.push({ lane: 4, time: time + beat * 2 });
+          time += beat * 4;
+        }
+        const p2_loops = 8;
+        for (let i = 0; i < p2_loops; i++) {
+          song.push({ lane: 1, time: time + beat });
+          song.push({ lane: 3, time: time + beat * 3 });
+          time += beat * 4;
+        }
+        const p3_loops = 12;
+        for (let i = 0; i < p3_loops; i++) {
+          for (let l = 0; l < 5; l++) {
+            song.push({ lane: l, time: time + l * (beat / 3) });
+          }
+          time += beat * 4;
+        }
+        const trem_loops = 6;
+        for (let i = 0; i < trem_loops; i++) {
+          const lane = i % 5;
+          for (let j = 0; j < 4; j++) {
+            song.push({ lane, time: time + j * (beat / 8) });
+          }
+          time += beat * 4;
+        }
+        const fastBeat = beat * 0.6;
+        const end_loops = 24;
+        for (let i = 0; i < end_loops; i++) {
+          const lane = Math.floor(Math.random() * 5);
+          song.push({ lane, time });
+          time += fastBeat;
+        }
+      }
+
+      return song;
+    }
+
+    // Audio functions
+    function initAudio() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+    }
+
+    function playHitSound(lane) {
+      initAudio();
+      const now = audioCtx.currentTime;
+      const freq = NOTE_FREQS[lane];
+
+      const osc = audioCtx.createOscillator();
+      osc.frequency.value = freq;
+      osc.type = 'sawtooth';
+
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(2000, now);
+      filter.frequency.exponentialRampToValueAtTime(150, now + 0.5);
+
+      const gain = audioCtx.createGain();
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(0.35, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.7);
+
+      const subOsc = audioCtx.createOscillator();
+      subOsc.frequency.value = freq / 2;
+      subOsc.type = 'square';
+      const subGain = audioCtx.createGain();
+      subGain.gain.setValueAtTime(0.15, now);
+      subGain.gain.exponentialRampToValueAtTime(0.01, now + 0.7);
+
+      const bufferSize = audioCtx.sampleRate * 0.015;
+      const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = noiseBuffer;
+      const noiseGain = audioCtx.createGain();
+      noiseGain.gain.setValueAtTime(0.25, now);
+      noiseGain.gain.exponentialRampToValueAtTime(0.01, now + 0.08);
+      const noiseFilter = audioCtx.createBiquadFilter();
+      noiseFilter.type = 'highpass';
+      noiseFilter.frequency.value = 2000;
+
+      osc.connect(filter);
+      subOsc.connect(subGain);
+      subGain.connect(filter);
+      filter.connect(gain);
+      noise.connect(noiseFilter);
+      noiseFilter.connect(gain);
+      gain.connect(audioCtx.destination);
+
+      osc.start(now);
+      osc.stop(now + 0.7);
+      subOsc.start(now);
+      subOsc.stop(now + 0.7);
+      noise.start(now);
+    }
+
+    // Keyboard handlers
+    document.addEventListener('keydown', (e) => {
+      const key = e.key.toLowerCase();
+      const mode = MODE_MAP[key];
+      if (mode !== undefined && (gameState === 'menu' || gameState === 'gameover')) {
+        e.preventDefault();
+        currentMode = mode;
+        startGame();
+        return;
+      }
+      const lane = KEY_MAP[key];
+      if (lane !== undefined) {
+        e.preventDefault();
+        if (!keyStates[lane]) {
+          keyStates[lane] = true;
+          if (gameState === 'playing') {
+            hitLane(lane);
+          }
+        }
+      }
+    });
+
+    document.addEventListener('keyup', (e) => {
+      const key = e.key.toLowerCase();
+      const lane = KEY_MAP[key];
+      if (lane !== undefined) {
+        keyStates[lane] = false;
+      }
+    });
+
+    // Touch handlers
+    function handleTouchStart(e) {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const laneScaledWidth = rect.width / 5;
+      const zoneScaledWidth = rect.width / 3;
+
+      if (gameState === 'playing') {
+        // Multi-touch support for chords
+        for (let i = 0; i < e.touches.length; i++) {
+          const touch = e.touches[i];
+          const x = touch.clientX - rect.left;
+          const lane = Math.floor(x / laneScaledWidth);
+          if (lane >= 0 && lane < 5 && !keyStates[lane]) {
+            keyStates[lane] = true;
+            hitLane(lane);
+          }
+        }
+      } else {
+        // Menu/Gameover: first touch selects mode
+        if (e.touches.length > 0) {
+          const touch = e.touches[0];
+          const x = touch.clientX - rect.left;
+          let mode;
+          if (x < zoneScaledWidth) mode = 0;
+          else if (x < zoneScaledWidth * 2) mode = 1;
+          else mode = 2;
+          currentMode = mode;
+          startGame();
+        }
+      }
+    }
+
+    function handleTouchEnd(e) {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const laneScaledWidth = rect.width / 5;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const touch = e.changedTouches[i];
+        const x = touch.clientX - rect.left;
+        const lane = Math.floor(x / laneScaledWidth);
+        if (lane >= 0 && lane < 5) {
+          keyStates[lane] = false;
+        }
+      }
+    }
+
+    canvas.addEventListener('touchstart', handleTouchStart, { passive: false });
+    canvas.addEventListener('touchend', handleTouchEnd, { passive: false });
+
+    // Hit logic
+    function hitLane(lane) {
+      const now = performance.now();
+      const elapsed = now - gameStartTime;
+      let hit = false;
+
+      for (let i = activeNotes.length - 1; i >= 0; i--) {
+        const note = activeNotes[i];
+        if (note.lane === lane) {
+          const timeToHit = note.time - elapsed;
+          if (Math.abs(timeToHit) <= hitWindowMs) {
+            activeNotes.splice(i, 1);
+            hit = true;
+            score += 100 + combo * 25;
+            combo++;
+            playHitSound(lane);
+            break;
+          }
+        }
+      }
+
+      if (!hit) {
+        combo = 0;
+      }
+    }
+
+    // Start game
+    function startGame() {
+      const d = DIFFICULTIES[currentMode];
+      scrollSpeed = d.scrollSpeed;
+      hitWindowMs = d.hitWindow;
+      missWindowMs = d.missWindow;
+      notes = generateSong(currentMode);
+      activeNotes = [];
+      currentNoteIndex = 0;
+      score = 0;
+      combo = 0;
+      gameStartTime = performance.now();
+      gameState = 'playing';
+    }
+
+    // Update
+    function update() {
+      if (gameState !== 'playing') return;
+
+      const now = performance.now();
+      const elapsed = now - gameStartTime;
+      const preSpawnMs = (TARGET_Y + NOTE_HEIGHT * 2) / scrollSpeed;
+
+      while (currentNoteIndex < notes.length) {
+        const noteTime = notes[currentNoteIndex].time;
+        if (noteTime > elapsed + preSpawnMs) break;
+        activeNotes.push(notes[currentNoteIndex]);
+        currentNoteIndex++;
+      }
+
+      for (let i = activeNotes.length - 1; i >= 0; i--) {
+        const note = activeNotes[i];
+        const timeToHit = note.time - elapsed;
+        if (timeToHit < -missWindowMs) {
+          combo = 0;
+          activeNotes.splice(i, 1);
+          continue;
+        }
+        const distToTarget = scrollSpeed * timeToHit;
+        const y = TARGET_Y - NOTE_HEIGHT - Math.max(0, distToTarget);
+        if (y > CANVAS_HEIGHT) {
+          combo = 0;
+          activeNotes.splice(i, 1);
+        }
+      }
+
+      if (currentNoteIndex >= notes.length && activeNotes.length === 0) {
+        gameState = 'gameover';
+      }
+    }
+
+    // Render
+    function render() {
+      ctx.fillStyle = '#111';
+      ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+      // Lanes
+      ctx.strokeStyle = '#333';
+      ctx.lineWidth = 3;
+      for (let i = 0; i <= 5; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * LANE_WIDTH, 0);
+        ctx.lineTo(i * LANE_WIDTH, TARGET_Y);
+        ctx.stroke();
+      }
+
+      // Target bars (glow on press)
+      for (let i = 0; i < 5; i++) {
+        ctx.save();
+        if (keyStates[i]) {
+          ctx.shadowColor = COLORS[i];
+          ctx.shadowBlur = 30;
+        }
+        ctx.fillStyle = COLORS[i];
+        ctx.fillRect(i * LANE_WIDTH + 5, TARGET_Y - 10, LANE_WIDTH - 10, 20);
+        ctx.restore();
+      }
+
+      const centerX = CANVAS_WIDTH / 2;
+      const third = CANVAS_WIDTH / 3;
+
+      // Draw selection zones in menu/gameover
+      if (gameState === 'menu' || gameState === 'gameover') {
+        // Lines
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(third, 50);
+        ctx.lineTo(third, CANVAS_HEIGHT - 50);
+        ctx.moveTo(third * 2, 50);
+        ctx.lineTo(third * 2, CANVAS_HEIGHT - 50);
+        ctx.stroke();
+
+        // Semi-transparent backgrounds
+        ctx.fillStyle = 'rgba(255,255,255,0.15)';
+        ctx.fillRect(0, 0, third, CANVAS_HEIGHT);
+        ctx.fillRect(third * 2, 0, third, CANVAS_HEIGHT);
+
+        // Zone labels
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 40px Arial';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('EASY', third / 2, CANVAS_HEIGHT / 2 - 50);
+        ctx.fillText('MEDIUM', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 50);
+        ctx.fillText('HARD', CANVAS_WIDTH - third / 2, CANVAS_HEIGHT / 2 - 50);
+        ctx.textBaseline = 'alphabetic';
+      }
+
+      if (gameState === 'playing' || gameState === 'gameover') {
+        // Notes
+        const now = performance.now();
+        const elapsed = now - gameStartTime;
+        for (const note of activeNotes) {
+          const timeToHit = note.time - elapsed;
+          const distToTarget = scrollSpeed * timeToHit;
+          const y = TARGET_Y - NOTE_HEIGHT - Math.max(0, distToTarget);
+          if (y < CANVAS_HEIGHT) {
+            ctx.save();
+            ctx.shadowColor = '#ffffff';
+            ctx.shadowBlur = 20;
+            ctx.fillStyle = COLORS[note.lane];
+            ctx.fillRect(note.lane * LANE_WIDTH + 10, y, NOTE_WIDTH, NOTE_HEIGHT);
+            ctx.restore();
+          }
+        }
+
+        // UI
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 48px Arial';
+        ctx.textAlign = 'left';
+        ctx.fillText(`Score: ${score.toLocaleString()}`, 50, 80);
+        ctx.fillText(`Combo: ${combo}x`, 50, 140);
+        ctx.font = 'bold 32px Arial';
+        ctx.fillText(DIFFICULTIES[currentMode].name, 50, 210);
+      }
+
+      // State messages
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      if (gameState === 'menu') {
+        ctx.font = 'bold 48px Arial';
+        ctx.fillText('Guitar Hero', centerX, 220);
+        ctx.font = 'bold 36px Arial';
+        ctx.fillText('Style Game', centerX, 270);
+        ctx.font = '28px Arial';
+        ctx.fillText('Tap zones to select song!', centerX, 350);
+      } else if (gameState === 'gameover') {
+        ctx.font = 'bold 48px Arial';
+        ctx.fillText('Song Complete!', centerX, 250);
+        ctx.font = 'bold 36px Arial';
+        ctx.fillText(`Score: ${score.toLocaleString()}`, centerX, 320);
+        ctx.font = '28px Arial';
+        ctx.fillText('Tap zones for next song!', centerX, 400);
+      }
+      ctx.textAlign = 'left';
+    }
+
+    // Game loop
+    function gameLoop() {
+      update();
+      render();
+      requestAnimationFrame(gameLoop);
+    }
+
+    // Init
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+    gameLoop();
+  </script>
+</body>
+</html>
